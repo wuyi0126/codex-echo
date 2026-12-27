@@ -1,0 +1,26 @@
+# Build and local verification products
+.build/
+outputs/
+DerivedData/
+*.app/
+*.dSYM/
+*.zip
+*.log
+*.png
+*.xcuserstate
+xcuserdata/
+
+# Local workspaces, preferences and exported records
+.codex/
+.env
+.env.*
+*.jsonl
+*.jsonl.zst
+*.sqlite*
+*.db
+*.patch
+*.pem
+*.key
+.DS_Store
+._*
+node_modules/
