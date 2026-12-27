@@ -2,6 +2,18 @@
 
 **在 Mac 上搜回以前的回答，把散落在不同对话里的资料带到下一次讨论。**
 
+## 下载与安装
+
+**[下载回声 v1.0（DMG，约 3 MB）](https://github.com/wuyi0126/codex-echo/releases/download/v1.0/Codex-Echo-1.0-macOS-arm64.dmg)** · [发布说明与 SHA-256 校验](https://github.com/wuyi0126/codex-echo/releases/tag/v1.0)
+
+仅支持 Apple Silicon Mac，需 macOS 14 或更高版本。无需自行编译。
+
+1. 双击下载的 `.dmg` 文件，将「回声」拖到右侧的「应用程序」文件夹。
+2. 复制完成后，弹出「Codex Echo」磁盘映像，再从「应用程序」打开「回声」。
+3. 按 **⌥ ⌘ J** 随时唤起搜索。
+
+> **首次打开时**，macOS 可能会阻止启动。本版采用临时签名，未使用 Developer ID 签名，也未经 Apple 公证。请先核对文件来源和校验值，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。若系统提示应用已损坏或会危害电脑，请停止安装。
+
 ![回声的山谷插画](Source/Web/valley.jpg)
 
 回声是一个中文 macOS 菜单栏应用。它把本机 Codex 问答和工作目录中的文件放进同一个搜索框。输入一个关键词就能定位到具体轮次，查看当时的提问、回答和相关文件。
