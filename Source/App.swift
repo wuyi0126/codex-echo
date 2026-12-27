@@ -54,7 +54,7 @@ final class EchoView: WKWebView {
         config.userContentController.add(self,name:"echo")
         web = EchoView(frame:.zero,configuration:config)
         web.navigationDelegate = self
-        web.underPageBackgroundColor = NSColor(calibratedWhite:0.99,alpha:1)
+        web.underPageBackgroundColor = .windowBackgroundColor
         let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width:1440,height:900)
         let frame = NSRect(x:0,y:0,width:min(1250,screen.width-44),height:min(828,screen.height-32))
         window = NSWindow(contentRect:frame,styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
@@ -63,7 +63,7 @@ final class EchoView: WKWebView {
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width:min(972,frame.width),height:min(620,frame.height))
-        window.backgroundColor = NSColor(red:0.99,green:0.985,blue:0.965,alpha:1)
+        window.backgroundColor = .windowBackgroundColor
         window.delegate = self
         let host = window.contentView!
         let grip = WindowGrip(frame:NSRect(x:0,y:host.bounds.height-30,width:host.bounds.width,height:30))
@@ -81,7 +81,7 @@ final class EchoView: WKWebView {
         web.loadFileURL(url,allowingReadAccessTo:url.deletingLastPathComponent())
         #if VERIFY
         window.setContentSize(NSSize(width:1250,height:828))
-        Timer.scheduledTimer(withTimeInterval:40,repeats:false) { _ in print("CHECK TIMEOUT"); exit(5) }
+        Timer.scheduledTimer(withTimeInterval:90,repeats:false) { _ in print("CHECK TIMEOUT"); exit(5) }
         #else
         showWindow()
         #endif
@@ -196,6 +196,7 @@ final class EchoView: WKWebView {
         guard canCall,!busy else {return}
         busy = true
         if manual {emit("scanning")}
+        let previous = lastSignature
         worker.async { [self] in
             #if VERIFY
             // The verification process receives its synthetic catalog from Tests/Interface.js.
@@ -205,10 +206,8 @@ final class EchoView: WKWebView {
             #endif
             let files = Dictionary(catalog.files.map {($0.id,$0)},uniquingKeysWith:{a,_ in a})
             let ids = Set(catalog.threads.map(\.id))
-            let stamp = catalog.threads.map{$0.title + ($0.turns.last?.id ?? "") + String($0.turns.count)}
-                + catalog.files.map{$0.id + String($0.time) + String($0.size)}
-            let signature = digest(stamp.joined(separator:"|")+String(catalog.errors))
-            let json:String? = lastSignature == signature ? nil : (try? JSONEncoder().encode(catalog)).map {String(decoding:$0,as:UTF8.self)}
+            let signature = catalog.changeToken
+            let json:String? = previous == signature ? nil : (try? JSONEncoder().encode(catalog)).map {String(decoding:$0,as:UTF8.self)}
             DispatchQueue.main.async { [self] in
                 self.files = files; conversations = ids; lastLookup = Date(); busy = false
                 if let json {emit("data",json); lastSignature = signature}
@@ -235,7 +234,7 @@ final class EchoView: WKWebView {
         #if VERIFY
         case "shot":
             guard ProcessInfo.processInfo.environment["ECHO_CAPTURE_FIXTURES"] == "1" else {return}
-            guard ["home","search","brief","small","answer"].contains(val) else {return}
+            guard ["home","search","brief","small","answer","night","share","compact","rounds"].contains(val) else {return}
             let config = WKSnapshotConfiguration()
             config.snapshotWidth = 1250
             web.takeSnapshot(with:config){img,_ in
@@ -299,7 +298,8 @@ final class EchoView: WKWebView {
     }
     #if VERIFY
     func runCheck() {
-        guard let test = try? String(contentsOf:URL(fileURLWithPath:"Source/Tests/Interface.js"),encoding:.utf8) else {exit(2)}
+        let script = ProcessInfo.processInfo.environment["ECHO_SCREENSHOTS"] == "1" ? "Screenshots" : "Interface"
+        guard let test = try? String(contentsOf:URL(fileURLWithPath:"Source/Tests/\(script).js"),encoding:.utf8) else {exit(2)}
         web.callAsyncJavaScript(test,arguments:[:],in:nil,in:.page) { result in
             switch result {
             case let .failure(e):print("ERROR",e as NSError,(e as NSError).userInfo);exit(1)

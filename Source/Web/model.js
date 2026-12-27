@@ -41,13 +41,44 @@ function fileType(ext){
  if(['png','jpeg','jpg','webp','svg','mp4','mov','wav','mp3','m4a'].includes(ext))return '媒体'
  return '数据'
 }
-function highlight(s,words){
- if(!words.length)return esc(s)
- let r=words.map(w=>w.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&')).join('|')
- return String(s).split(new RegExp('('+r+')','ig')).map((v,i)=>i%2?'<'+'mark>'+esc(v)+'</mark>':esc(v)).join('')
+const literalPattern=word=>word.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&')
+// Index and highlight the same normalized string. Keep the original display
+// and selection boundaries even if a grapheme expands to several letters.
+let lastTerms='', pattern
+const clusters=new Intl.Segmenter(undefined,{granularity:'grapheme'})
+function matchRanges(text,words){
+ if(!words.length||!text)return []
+ const key=JSON.stringify(words)
+ if(key!==lastTerms){
+   const alternatives=words.slice().sort((a,b)=>b.length-a.length).map(literalPattern)
+   pattern=new RegExp(alternatives.join('|'),'gu')
+   lastTerms=key
+ }
+ const normalized=norm(text),matches=Array.from(normalized.matchAll(pattern))
+ if(!matches.length)return []
+ if(text.length===normalized.length)return matches.map(m=>[m.index,m.index+m[0].length])
+ const starts=[],ends=[]
+ for(const {segment,index} of clusters.segment(text)){
+   const size=norm(segment).length
+   for(let i=0;i<size;i++){starts.push(index);ends.push(index+segment.length)}
+ }
+ const ranges=[]
+ for(const m of matches){
+   const left=starts[m.index],right=ends[m.index+m[0].length-1]
+   if(left<ranges.at(-1)?.[1])ranges.at(-1)[1]=Math.max(right,ranges.at(-1)[1])
+   else ranges.push([left,right])
+ }
+ return ranges
+}
+function highlight(text,words){
+ const ranges=matchRanges(text,words)
+ if(!ranges.length)return esc(text)
+ let html='',end=0
+ for(const [a,b] of ranges){html+=esc(text.slice(end,a))+'<mark>'+esc(text.slice(a,b))+'</mark>';end=b}
+ return html+esc(text.slice(end))
 }
 function snippet(s,words,n=105){
- let t=clean(s),j=norm(t),at=Math.min(...words.map(w=>j.indexOf(w)).filter(x=>x>=0))
+ let t=clean(s),at=matchRanges(t,words)[0]?.[0]
  let start=Number.isFinite(at)?Math.max(0,at-23):0
  return (start?'…':'')+shortened(t.slice(start),n)
 }
@@ -106,13 +137,19 @@ class Notebook {
   }
   results(v,prefs){
     let q=parts(v.query),topic=builtIn.find(t=>t.id===v.scope),custom=prefs.topics.find(t=>t.id===v.scope)
-    if(custom)q=[...parts(custom.query),...q]
+    if(custom)q=[...new Set([...parts(custom.query),...q])]
+    const since=v.days?dayStart(Date.now())-(v.days-1)*dayMs:0
     let raw=[],tops=new Map(),starSet=new Set(prefs.stars)
     const pick=r=>{
       if(v.scope==='stars'&&!starSet.has(r.id))return false
       if(topic&&!r.tags.includes(topic.id))return false
-      if(v.days&&r.time<dayStart(Date.now())-(v.days-1)*dayMs)return false
-      if(v.kind&&r.kind!==v.kind)return false
+      if(since&&r.time<since)return false
+      if(v.kind&&r.type==='f'&&r.kind!==v.kind)return false
+      if(r.type==='f'&&(v.field==='question'||v.field==='answer'))return false
+      if(v.field&&q.length){
+        const value={title:r.heading,question:r.first,answer:r.second}[v.field]
+        if(!q.every(w=>value?.includes(w)))return false
+      }
       return true
     }
     if(v.scope!=='files')for(let r of this.turns){
@@ -122,7 +159,7 @@ class Notebook {
       const key=v.scope==='stars'?r.id:r.thread.id
       let group=tops.get(key)
       if(!group){group={row:r,score,hits:[]};tops.set(key,group)}
-      const mentioned=!q.length||q.some(w=>r.first.includes(w)||r.second.includes(w))
+      const mentioned=q.length&&v.field!=='title'&&q.some(w=>r.first.includes(w)||r.second.includes(w))
       if(mentioned){
         if(!group.hits.length||(!v.fresh&&score>group.score)){group.row=r;group.score=score}
         group.hits.push(r.id)
@@ -134,6 +171,7 @@ class Notebook {
       if(score>=0)raw.push({row:r,score,hits:[]})
     }
     let chats=Array.from(tops.values())
+    for(const group of chats)group.hits.reverse()
     const counts=[raw.length+chats.length,chats.length,raw.length]
     let all=v.tab===1?chats:v.tab===2?raw:chats.concat(raw)
     all.sort((a,b)=>(v.fresh?0:b.score-a.score)||byRecent(a.row,b.row))

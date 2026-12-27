@@ -53,6 +53,17 @@ import Foundation
         }
         try source.write(to:path,atomically:true,encoding:.utf8)
         precondition(lib.scan().threads[0].turns.count==1)
-        print("PASS: user/final pairing, skipped logs, excluded agents, redaction, artifact filters, partial UTF-8, refresh, stable IDs, replacement.")
+        let stable=lib.scan()
+        precondition(stable.changeToken==lib.scan().changeToken)
+        try source.replacingOccurrences(of:"Answer",with:"Edited").write(to:path,atomically:true,encoding:.utf8)
+        let edited=lib.scan()
+        precondition(edited.threads[0].turns[0].id==answer.id && edited.threads[0].turns[0].a.contains("Edited"))
+        precondition(edited.changeToken != stable.changeToken && edited.changeToken==lib.scan().changeToken)
+        var limited=edited
+        limited.limited=true
+        precondition(limited.changeToken != edited.changeToken)
+        let payload=try JSONEncoder().encode(edited)
+        precondition(!String(decoding:payload,as:UTF8.self).contains("generation"))
+        print("PASS: user/final pairing, skipped logs, excluded agents, redaction, artifact filters, partial UTF-8, refresh, stable IDs, replacement, change detection.")
     }
 }

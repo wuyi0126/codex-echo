@@ -7,23 +7,32 @@ struct Exchange: Codable {
     var a: String
     var ts: String
 }
-struct Conversation: Codable {
+struct Conversation: Encodable {
     let id: String
     let title: String
     let cwd: String
     let batch: Bool
     let turns: [Exchange]
+    // A replaced rollout can keep the same title, turn count and message IDs.
+    // Use the reader generation instead of rehashing all previous text each minute.
+    let generation: UUID
+    private enum CodingKeys: String, CodingKey { case id, title, cwd, batch, turns }
 }
 struct Asset: Codable {
     let id: String, name: String, path: String, root: String, ext: String
     let size: Int, time: Double, depth: Int
 }
-struct Catalog: Codable {
+struct Catalog: Encodable {
     var threads: [Conversation] = []
     var files: [Asset] = []
     var errors = 0
     var limited = false
     var base: String = ""
+    var changeToken: String {
+        let chats = threads.map { "\($0.generation)|\($0.title)|\($0.turns.count)" }
+        let assets = files.map { "\($0.id)|\($0.time)|\($0.size)|\($0.ext)" }
+        return digest((chats + assets).joined(separator:"\n") + "|\(errors)|\(limited)")
+    }
 }
 func digest(_ s: String) -> String {
     SHA256.hash(data: Data(s.utf8)).prefix(12).map {String(format: "%02x", $0)}.joined()
@@ -50,6 +59,7 @@ enum Privacy {
 // One reader per rollout. Only explicit user text and final replies are kept.
 // No database access, no tool calls, no attachments and no serialized history cache.
 private final class Reader {
+    let generation = UUID()
     var id = "", cwd = "", source = ""
     var skip = false
     var turns: [Exchange] = []
@@ -112,7 +122,7 @@ private final class Reader {
         var t = (title ?? turns.first?.q ?? "").components(separatedBy:.newlines)[0]
         if t.isEmpty || t.count > 90 {t = String(t.prefix(54)) + (t.isEmpty ? "未命名对话" : "…")}
         let batch = source.hasPrefix("agent_") && (turns.count <= 1 || source == "agent_forked_thread")
-        return Conversation(id:id,title:Privacy.scrub(t),cwd:cwd,batch:batch,turns:turns)
+        return Conversation(id:id,title:Privacy.scrub(t),cwd:cwd,batch:batch,turns:turns,generation:generation)
     }
 }
 private func ingestLine(_ bytes:UnsafePointer<UInt8>?, _ length:Int, _ handle:UnsafeMutableRawPointer?) -> Int32 {

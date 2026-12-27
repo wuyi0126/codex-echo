@@ -1,4 +1,11 @@
 const shapes = {
+  edit:'<path d="M14 5 19 10M4 20l5-1L21 7a1.5 1.5 0 0 0 0-2l-2-2a1.5 1.5 0 0 0-2 0L5 15Z"/>',
+  moon:'<path d="M20.7 14A9 9 0 0 1 10 3.3 9 9 0 1 0 20.7 14Z"/><path d="M17 3v5m-2.5-2.5h5"/>',
+  auto:'<circle cx="12" cy="12" r="9"/><path fill="currentColor" stroke="none" d="M12 3a9 9 0 1 1 0 18Z"/>',
+  up:'<path d="m6 15 6-6 6 6"/>',
+  shield:'<path d="M12 2 3.8 5.2v6.3c0 4.8 3.7 8.4 8.2 10.5 4.5-2.1 8.2-5.7 8.2-10.5V5.2L12 2Z"/><path d="m8.3 11.7 2.4 2.5 5.1-5.1"/>',
+  pin:'<path d="M15 3l6 6-2 2-1.8-.3-4.4 4.4.4 3.5-1.3 1.3-8-8 1.3-1.3 3.5.4 4.4-4.4-.3-1.8Z"/><path d="M8 16l-5 5"/>',
+  list:'<path d="M9 5h12M9 12h12M9 19h12"/><path stroke-width="3" d="M3.5 5h.1M3.5 12h.1M3.5 19h.1"/>',
   home:'<rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/>',
   chats:'<path d="M19 12.2V7a3 3 0 0 0-3-3H5a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3v4l5-4h6a3 3 0 0 0 3-3v-2Z"/><path d="M7 9h7M7 12.5h4"/>',
   chat:'<path d="M20.6 11.2c0 4.4-3.7 7.8-8.6 7.8a10 10 0 0 1-3.5-.6L3 20l1.6-4.8A7.3 7.3 0 0 1 3.4 11.2C3.4 6.9 7.2 3.5 12 3.5s8.6 3.4 8.6 7.7Z"/>',

@@ -2,11 +2,41 @@
 const $=(s,root=document)=>root.querySelector(s)
 const $$=(s,root=document)=>Array.from(root.querySelectorAll(s))
 const send=(op,value='')=>window.webkit?.messageHandlers?.echo?.postMessage({op,value:String(value)})
-let data=null,db=null,prefs={stars:[],bag:[],topics:[],due:{},large:0,batch:false,seenDay:'',today:''}
-const freshView=()=>({scope:'home',query:'',tab:0,days:0,kind:'',fresh:false,id:'',reading:false})
-let v=freshView(),stack=[],result=null,limit=60,reviewId='',sheet='',relayGoal='',draft='',hotkey=false,loading=true,lastScan=0
-let toastTimer,typing,editTopic='',confirmClear=false
-function persist(){send('prefs',JSON.stringify(prefs))}
+const defaultPrefs=()=>({stars:[],bag:[],topics:[],due:{},pins:[],theme:'system',large:0,batch:false,seenDay:'',today:''})
+let data=null,db=null,prefs=defaultPrefs(),sampleSession=null
+const freshView=()=>({scope:'home',query:'',tab:0,days:0,kind:'',field:'',fresh:false,id:'',reading:false,outline:false})
+let v=freshView(),stack=[],result=null,limit=60,reviewId='',sheet='',hotkey=false,loading=true,lastScan=0
+let toastTimer,typing,editTopic='',confirmClear=false,returnFocus=null,composing=false,pendingCatalog=null
+const darkSystem=matchMedia('(prefers-color-scheme: dark)')
+const themes=[['system','跟随系统','auto'],['light','浅色','day'],['dark','深色','moon']]
+function theme(){
+ const dark=prefs.theme==='dark'||(prefs.theme==='system'&&darkSystem.matches)
+ document.documentElement.dataset.theme=dark?'dark':'light'
+}
+darkSystem.addEventListener('change',theme)
+function persist(){if(!sampleSession)send('prefs',JSON.stringify(prefs))}
+function switchSample(){
+ closeSheet()
+ clearTimeout(typing);clearTimeout(toastTimer);$('#toast').classList.remove('show')
+ composing=false
+ if(!sampleSession){
+   const sample=bookClubSample()
+   sampleSession={data,db,prefs,reviewId,v,stack,position:rememberPosition(),relay:{...relayState}}
+   clearRelay()
+   prefs={...defaultPrefs(),...sample.preferences,theme:prefs.theme,large:prefs.large}
+   data=sample.catalog;db=new Notebook(data,false)
+   reviewId='';v=freshView();stack=[]
+   chooseQuestion()
+   render()
+ }else{
+   const restored=sampleSession
+   sampleSession=null
+   ;({data,db,prefs,reviewId,v,stack}=restored)
+   Object.assign(relayState,restored.relay)
+   theme();font();render();restorePosition(restored.position)
+   applyPending()
+ }
+}
 function toast(s){$('#toast').textContent=s;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),2200)}
 function ib(action,id,name,tip,cls='',size=17){
  return `<button class="ib ${cls}" data-a="${action}" data-id="${esc(id)}" title="${esc(tip)}" aria-label="${esc(tip)}">${icon(name,size)}</button>`
@@ -23,18 +53,25 @@ function add(r,mini=false){
 function startup(){
  window.receive=(event,value)=>{
     if(event==='preferences'){
+      if(sampleSession){
+        try{sampleSession.prefs={...sampleSession.prefs,...JSON.parse(value)}}catch{}
+        return
+      }
       try{prefs={...prefs,...JSON.parse(value)}}catch{}
-      font();render()
+      theme();font();render()
     }
     if(event==='shortcut'){hotkey=value;side();if(sheet==='settings')openSheet(sheet)}
     if(event==='data'){
-      if(typing&&$('#q')?.value&&$('#q').value!==v.query)runSearch($('#q').value)
+      if(composing||sampleSession||sheet==='relay'){pendingCatalog=value;return}
+      if($('#q')&&$('#q').value!==v.query)runSearch($('#q').value)
       data=JSON.parse(value)
       refreshDB()
     }
     if(event==='scanning'){loading=true;side()}
     if(event==='refreshed'){
-      loading=false;lastScan=Date.now();side()
+      loading=false;lastScan=Date.now()
+      if(sampleSession)return
+      side()
       if(db&&v.scope==='home'&&$('#q')&&!$('#q').value){
         if(prefs.seenDay!==stamp(Date.now()))chooseQuestion()
         if(document.activeElement?.id!=='q'&&!sheet){let y=$('.home').scrollTop;home();$('.home').scrollTop=y}
@@ -46,32 +83,34 @@ function startup(){
     if(event==='search'){closeSheet();globalSearch()}
     if(event==='font'){prefs.large=value===0?0:Math.max(-2,Math.min(5,prefs.large+value));font();persist()}
  }
- render();send('ready')
+ theme();render();send('ready')
 }
 function refreshDB(){
  const focus=document.activeElement?.id==='q',sel=$('#q')?.selectionStart
- const scroll=$('.reader')?.scrollTop, list=$('#results')?.scrollTop, home=$('.home')?.scrollTop
+ const position=rememberPosition()
  db=new Notebook(data,prefs.batch)
  if(!db.map.has(reviewId)||prefs.seenDay!==stamp(Date.now()))chooseQuestion()
  render()
- if(scroll&&$('.reader'))$('.reader').scrollTop=scroll
- if(list&&$('#results'))$('#results').scrollTop=list
- if(home&&$('.home'))$('.home').scrollTop=home
+ restorePosition(position)
  if(focus&&$('#q')){$('#q').focus();if(sel!=null)$('#q').setSelectionRange(sel,sel)}
 }
 function font(){document.body.style.setProperty('--fs',(15+prefs.large)+'px')}
 const primary=[['home','工作台'],['chats','对话库'],['files','文件架'],['stars','星标收藏'],['pack','接力单']]
 function side(){
  const count={chats:db?.threads.length,files:db?.files.length,stars:prefs.stars.filter(i=>db?.map.has(i)).length,pack:prefs.bag.filter(i=>db?.map.has(i)).length}
- $('#sidebar').innerHTML=`<button class="brand" data-a="nav" data-id="home" title="工作台  ⌘1">${logo}<b>回声</b><small>ECHO</small></button>
+ $('#sidebar').innerHTML=`<button class="brand" data-a="nav" data-id="home" title="工作台  ⌘1">${logo}<b>回声</b><small>${sampleSession?'示例':'ECHO'}</small></button>
  <div class="side-scroll"><nav>${primary.map(([id,label])=>`<button data-a="nav" data-id="${id}" class="nav ${v.scope===id?'active':''}" ${id==='pack'?'title="将多段问答和文件整理成一份交接材料  ⌘J"':''}>${icon(id,18)}${label}${count[id]?`<small class="${id==='pack'?'counter':''}">${count[id]}</small>`:''}</button>`).join('')}</nav>
  <div class="side-label">我的专题 ${ib('newTopic','','add','新建专题','',15)}</div>
  <nav>${[...builtIn,...prefs.topics].map(t=>`<div class="topic"><button data-a="nav" data-id="${t.id}" class="nav ${v.scope===t.id?'active':''}"><i style="background:${t.color}"></i><span class="cut">${esc(t.name)}</span></button>${t.query?ib('editTopic',t.id,'tune','编辑专题','',14):''}</div>`).join('')}</nav></div>
- <footer><button class="sync" data-a="settings"><i class="led ${loading?'loading':data?.errors?'warn':''}"></i>${loading?'正在整理…':'本机索引'}${icon('tune',16)}</button>
+ <footer><div class="sidebar-tools">${sampleSession?`<button class="sync leave-sample" data-a="sample">${icon('undo',15)}退出示例</button>`:`<button class="sync" data-a="settings"><i class="led ${loading?'loading':data?.errors||data?.limited?'warn':''}"></i>${loading?'整理中…':'本机索引'}${icon('tune',16)}</button>`}
+ ${ib('cycleTheme','',themes.find(([id])=>id===prefs.theme)?.[2]||'auto','外观 · '+(themes.find(([id])=>id===prefs.theme)?.[1]||'跟随系统')+'，点按切换','theme-button',16)}</div>
  <button data-a="search" class="quick">${icon('find',14)} 快速搜索 <kbd>${hotkey?'⌥ ⌘ J':'⌘ K'}</kbd></button></footer>`
 }
 function searchbox(){
- return `<label class="search">${icon('find',21)}<input id="q" type="text" spellcheck="false" autocomplete="off" aria-label="搜索对话、回答和文件" maxlength="150" placeholder="搜索对话、回答和文件…" value="${esc(v.query)}">${v.query?ib('clear','','x','清空搜索','',16):'<kbd>⌘ K</kbd>'}</label>`
+ const options=[['','全部内容'],['title',v.scope==='files'?'仅文件名':'标题与文件名']]
+ if(v.scope!=='files')options.push(['question','仅提问'],['answer','仅回答'])
+ const field=v.scope==='home'?'':`<select id="field" aria-label="搜索范围" class="${v.field?'limited':''}">${options.map(([id,label])=>`<option value="${id}" ${v.field===id?'selected':''}>${label}</option>`).join('')}</select>`
+ return `<div class="search">${icon('find',21)}<input id="q" type="text" spellcheck="false" autocomplete="off" aria-label="搜索对话、回答和文件" maxlength="150" placeholder="搜索对话、回答和文件…" value="${esc(v.query)}">${v.query?ib('clear','','x','清空搜索','',16):'<kbd>⌘ K</kbd>'}${field}</div>`
 }
 function render(){
  clearTimeout(typing)
@@ -85,9 +124,13 @@ function render(){
 function label(title,more,id){
  return `<div class="section-label"><h2>${esc(title)}</h2>${more?`<button data-a="nav" data-id="${id}">${esc(more)} ${icon('right',13)}</button>`:''}</div>`
 }
+function pinButton(t){
+ const pinned=prefs.pins.includes(t.id)
+ return ib('pin',t.id,'pin',pinned?'取消置顶':'置顶到工作台',pinned?'pin pinned':'pin',15)
+}
 function sessionCard(t){
  const r=t.last,[ico,c]=glyph(t.title),n=db.assets(t).length
- return `<div class="session" tabindex="0" role="button" data-a="view" data-id="${r.id}" title="${esc(t.title)}"><div class="card-top"><i class="chip ${c}">${icon(ico,20)}</i><time>${date(r.time)}</time></div>
+ return `<div class="session" tabindex="0" role="button" data-a="view" data-id="${r.id}" title="${esc(t.title)}"><div class="card-top"><i class="chip ${c}">${icon(ico,20)}</i><time>${date(r.time)}</time>${pinButton(t)}</div>
  <h3 class="cut">${esc(t.title)}</h3><div class="meta">${icon('chat',14)}${t.rows.length} 轮问答 ${n?`<span></span>${icon('files',14)}${n} 项文件`:''}${icon('next',16,'arr')}</div></div>`
 }
 function recentFiles(){
@@ -95,7 +138,8 @@ function recentFiles(){
  const recent=db.files.filter(r=>r.file.depth===1&&!['数据','媒体','文件夹'].includes(r.kind)&&!/config|validation|^readme/i.test(r.title))
  let list=[],used=new Set()
  for(let r of recent){if(used.has(r.file.root))continue;used.add(r.file.root);list.push(r)}
- return [...list,...recent.filter(r=>!list.includes(r))].slice(0,5)
+ const distinct=new Set(list)
+ return [...list,...recent.filter(r=>!distinct.has(r))].slice(0,5)
 }
 function fileLine(r){
  return `<div role="button" tabindex="0" class="fileline" data-a="view" data-id="${r.id}" title="${esc(r.file.path)}">${badge(r.file.ext)}<div class="filelabel"><b class="cut">${esc(r.title)}</b><small class="cut">${esc(r.folder||r.parents[0]?.title||r.file.root.split('/').at(-1))}</small></div><time>${date(r.time)}</time><div class="file-tools">${ib('reveal',r.id,'files','在访达中显示')}${add(r,true)}</div></div>`
@@ -118,25 +162,26 @@ function recall(){
  return `<div class="recall"><div class="rec-top">${icon('review',18)}温故一问 ${r?ib('shuffle','','refresh','换一题','',16):''}</div>
  ${r?`<p class="question" role="button" tabindex="0" data-a="review">${esc(clean(r.turn.q))}</p>
  <div class="review-date">你在 ${dateLong(r.time)} 问过</div>
- <button class="reveal" data-a="review">揭晓回答 ${icon('next',16)}</button>`:`<p class="question">${db?'今天已经复习完了。':'正在找回你问过的好问题…'}</p><button data-a="nav" data-id="chats" class="reveal">浏览对话 ${icon('next',16)}</button>`}
+ <button class="reveal" data-a="review">揭晓回答 ${icon('next',16)}</button>`:`<p class="question">${!db?'正在找回你问过的好问题…':db.questions.length?'今天已经复习完了。':'有适合复习的提问时，会出现在这里。'}</p><button data-a="nav" data-id="chats" class="reveal">浏览对话 ${icon('next',16)}</button>`}
  <div class="orbits"></div></div>`
 }
 function dateLong(time){let d=new Date(time);return (d.getMonth()+1)+' 月 '+d.getDate()+' 日'}
 function home(){
  const d=new Date(),h=d.getHours()
  const greeting=h<5?'夜深了':h<11?'早上好':h<14?'中午好':h<18?'下午好':'晚上好'
- const recents=db?.threads.filter(t=>!t.batch).slice(0,3)||[]
+ const pinned=prefs.pins.map(id=>db?.byThread.get(id)).filter(Boolean)
+ const recents=pinned.concat(db?.threads.filter(t=>!t.batch&&!pinned.includes(t))||[]).slice(0,3)
  const latest=recentFiles()
  $('#main').innerHTML=`<div class="home"><header class="hero">
  <div class="hero-inner">
  <div class="date">${d.getFullYear()} 年 ${d.getMonth()+1} 月 ${d.getDate()} 日 <i></i> 星期${'日一二三四五六'[d.getDay()]}</div>
  <h1>${greeting}，欢迎回来</h1>
  ${searchbox()}
- <div class="hints"><span>试试</span>${['设计','笔记','Git','Markdown'].map(s=>`<button data-a="hint" data-id="${s}">${s}</button>`).join('')}</div>
+ <div class="hints"><span>试试</span>${['设计','笔记',sampleSession?'书单':'Git','Markdown'].map(s=>`<button data-a="hint" data-id="${s}">${s}</button>`).join('')}</div>
  </div></header>
  <div class="pad">
  ${label('接着上次','全部对话','chats')}
- <div class="cards">${recents.length?recents.map(sessionCard).join(''):!db?'<div class="skeleton"></div>'.repeat(3):'<p class="empty-note">还没有找到已完成的对话。请在「本机索引」里查看来源。</p>'}</div>
+ <div class="cards">${recents.length?recents.map(sessionCard).join(''):!db?'<div class="skeleton"></div>'.repeat(3):`<div class="first-use"><div>${icon('book',24)}<div><h3>还没有已完成的对话</h3><p>试试读书会示例，或到本机索引查看读取范围。</p></div></div>${btn('sample','体验示例','spark','primary')}${btn('settings','本机索引','tune')}</div>`}</div>
  <div class="lower"><section class="latest">${label('最近文件','全部文件','files')}${latest.length?latest.map(fileLine).join(''):!db?'<div class="skeleton"></div>':'<p class="empty-note">工作目录下的 outputs 文件会出现在这里。</p>'}</section>
  <section id="daily">${recall()}</section></div>
  </div></div>`
@@ -145,7 +190,7 @@ function scopeLabel(){
  return primary.find(a=>a[0]===v.scope)?.[1]||[...builtIn,...prefs.topics].find(t=>t.id===v.scope)?.name||'搜索'
 }
 function filters(){
- const tabs=['全部','对话','文件'],single=['files','chats'].includes(v.scope)
+ const tabs=['全部','对话','文件'],single=['files','chats'].includes(v.scope)||['question','answer'].includes(v.field)
  const choices=(items,selected)=>items.map(([key,label])=>`<option value="${key}" ${key===selected?'selected':''}>${label}</option>`).join('')
  $('#filters').innerHTML=`<h2 class="cut">${esc(scopeLabel())}</h2>${single?`<span class="count">${result.items.length}</span>`:`<div class="tabs">${tabs.map((s,i)=>`<button data-a="tab" data-id="${i}" class="${v.tab===i?'chosen':''}">${s} ${result.counts[i]}</button>`).join('')}</div>`}
  <div class="spacer"></div>
@@ -163,22 +208,25 @@ function found(){
  filters(); listResults();detail();intoView()
 }
 function intoView(){ $('#results .current')?.scrollIntoView({block:'nearest'}) }
+function titleHighlights(title,words){
+ return highlight(title,v.field==='question'||v.field==='answer'?[]:words)
+}
 function listResults(){
  const selectedGroup=groupFor(v.id)
  $('#results').innerHTML=result.items.slice(0,limit).map(item=>{
    const r=item.row,isFile=r.type==='f',words=result.words
    let s=''
    if(isFile)s=(r.folder?r.folder+' · ':'')+(r.kind==='文件夹'?'文件夹':bytes(r.file.size))+' · '+(r.parents[0]?.title||r.file.root.split('/').at(-1))
-   else s=snippet(words.some(w=>r.second.includes(w)&&!r.first.includes(w))?r.turn.a:r.turn.q||r.turn.a,words,88)
+   else s=snippet(v.field==='answer'||(v.field!=='question'&&words.some(w=>r.second.includes(w)&&!r.first.includes(w)))?r.turn.a:r.turn.q||r.turn.a,words,88)
    const suffix=isFile?r.file.ext.toUpperCase():words.length?(item.hits.length?item.hits.length+' 轮命中':'标题匹配'):r.thread.rows.length+' 轮问答'
-   return `<button class="hit ${item===selectedGroup?'current':''}" data-a="select" data-id="${r.id}"><div class="hit-top">${isFile?icon('doc',15):icon('chat',15)}<time>${date(r.time)}</time>${selected(r)?icon('stars',13,'lit'):''}<small>${esc(suffix)}</small></div><h3>${highlight(r.title,words)}</h3><div class="summary">${highlight(s,words)}</div></button>`
+   return `<button class="hit ${item===selectedGroup?'current':''}" data-a="select" data-id="${r.id}"><div class="hit-top">${isFile?icon('doc',15):icon('chat',15)}<time>${date(r.time)}</time>${selected(r)?icon('stars',13,'lit'):''}<small>${esc(suffix)}</small></div><h3>${titleHighlights(r.title,words)}</h3><div class="summary">${highlight(s,v.field==='title'?[]:words)}</div></button>`
  }).join('')+(result.items.length>limit?btn('more','再显示 60 项','','more'):'')
 }
 function noHits(){
  let stars=v.scope==='stars'&&!prefs.stars.length
  return `<div class="blank">${icon(stars?'stars':'find',36)}<h3>${stars?'把常用的答案留在这里':'没有找到匹配的内容'}</h3>
  <p>${stars?'在问答或文件旁点击星标，即可快速回看。':'试试缩短关键词，或放宽时间和类型筛选。'}</p>
- ${btn(stars?'seeChats':'resetScope',stars?'浏览对话':'查看全部内容','','primary')}</div>`
+ ${btn(stars?'seeChats':'resetScope',stars?'浏览对话':v.query?'保留关键词，搜索全部':'查看全部内容','','primary')}</div>`
 }
 function detail(reset=true){
  const r=db?.map.get(v.id)
@@ -188,7 +236,7 @@ function detail(reset=true){
  let scroll=reset?0:$('.reader')?.scrollTop||0
  el.innerHTML=!r?noHits():r.type==='f'?fileDetail(r):answerDetail(r)
  if($('.reader'))$('.reader').scrollTop=scroll
- const marks=$$('.reader .ask mark,.reader .prose mark')
+ const marks=$$(markSelector)
  if(marks.length){
     const bar=document.createElement('div')
     bar.className='occurrences'
@@ -197,17 +245,32 @@ function detail(reset=true){
  }
 }
 function seekMark(delta){
- const marks=$$('.reader .ask mark,.reader .prose mark')
+ let marks=$$(markSelector)
+ const old=$('.reader mark.focussed')
+ let next=old?marks.indexOf(old)+delta:delta>0?0:marks.length-1
+ const ids=groupFor(v.id)?.hits||[]
+ if((next<0||next>=marks.length)&&ids.length>1){
+   const start=ids.indexOf(v.id)
+   const saved=v.id
+   for(let step=1;step<=ids.length;step++){
+     const id=ids[((start<0&&delta<0?0:start)+step*delta+ids.length)%ids.length]
+     if(id===saved)break
+     v.id=id;v.outline=false;detail()
+     marks=$$(markSelector)
+     if(marks.length)break
+   }
+   if(!marks.length){v.id=saved;detail();marks=$$(markSelector)}
+   next=delta>0?0:marks.length-1
+ }
  if(!marks.length)return
- const old=$('.reader mark.focussed'),idx=old?marks.indexOf(old):(delta>0?-1:0)
- const next=(idx+delta+marks.length)%marks.length
- if(old)old.classList.remove('focussed')
+ next=(next+marks.length)%marks.length
+ old?.classList.remove('focussed')
  marks[next].classList.add('focussed')
  marks[next].scrollIntoView({block:'center',inline:'nearest'})
  $('.mark-number').textContent=(next+1)+' / '+marks.length
 }
 function detailHeader(r,action){
- return `<div class="detail-head">${ib('expand','',v.reading?'fold':'expand',v.reading?'返回列表':'专注阅读')}<div class="spacer"></div>${star(r)}${add(r)}${action}</div>`
+ return `<div class="detail-head">${ib('expand','',v.reading?'fold':'expand',v.reading?'返回列表':'专注阅读')}<div class="spacer"></div>${r.type==='t'?pinButton(r.thread):''}${star(r)}${add(r)}${action}</div>`
 }
 function fileDetail(r){
  const f=r.file,folder=f.ext==='folder'
@@ -215,29 +278,39 @@ function fileDetail(r){
  const path=f.path.split('/').slice(0,-1).join('/')
  const siblings=(db.byFolder.get(f.root)||[]).filter(x=>x!==r&&x.file.path.startsWith((folder?f.path:path)+'/')).slice(0,10)
  return `${detailHeader(r,btn('reveal','访达中显示','files','primary',r.id))}<div class="reader">
- <div class="file-hero">${badge(f.ext)}<h2>${esc(r.title)}</h2><p>${esc(folder?'文件夹':f.ext.toUpperCase()+'  ·  '+bytes(f.size))}　修改于 ${stamp(r.time)}</p></div>
+ <div class="file-hero">${badge(f.ext)}<h2>${titleHighlights(r.title,result.words)}</h2><p>${esc(folder?'文件夹':f.ext.toUpperCase()+'  ·  '+bytes(f.size))}　修改于 ${stamp(r.time)}</p></div>
  <div class="path">${esc(f.path)}</div>
  <div class="rowbtns">${canOpen?btn('open',folder?'打开文件夹':'打开文件','out','primary',r.id):''}${btn('copyPath','复制路径','copy','',r.id)}</div>
  ${r.parents.length?`<h4>同一工作目录的对话</h4>${r.parents.map(t=>`<button class="linked" data-a="view" data-id="${t.last.id}">${icon('chats',17)}<span class="cut">${esc(t.title)}</span>${icon('right',14)}</button>`).join('')}`:''}
  ${siblings.length?`<h4>同目录文件</h4>${siblings.map(fileLine).join('')}`:''}</div>`
 }
+function roundList(item,current){
+ return `<div class="round-list" role="group" aria-label="命中的问答轮次">${item.hits.map(id=>{
+    const r=db.map.get(id),matchQ=v.field!=='answer'&&result.words.some(w=>r.first.includes(w))
+    return `<button data-a="jumpRound" data-id="${id}" aria-current="${r===current}">
+     <small>第 ${r.pos+1} 轮</small><span class="cut">${highlight(snippet(matchQ?r.turn.q:r.turn.a,result.words,62),result.words)}</span>
+     ${r===current?icon('check',14):''}</button>`
+ }).join('')}</div>`
+}
 function answerDetail(r){
  const t=r.thread,item=groupFor(r.id),words=result.words
- const options=t.rows.map((x,i)=>`<option value="${x.id}" ${x===r?'selected':''}>${words.length&&item?.hits.includes(x.id)?'● ':''}第 ${i+1} 轮 · ${esc(shortened(clean(x.turn.q||x.turn.a),58))}</option>`).reverse().join('')
+ const matched=new Set(item?.hits||[])
+ const options=t.rows.map((x,i)=>`<option value="${x.id}" ${x===r?'selected':''}>${words.length&&matched.has(x.id)?'● ':''}第 ${i+1} 轮 · ${esc(shortened(clean(x.turn.q||x.turn.a),58))}</option>`).reverse().join('')
  const linked=db.linked(r)
  return `${detailHeader(r,btn('resume','回原对话','out','primary',t.id))}
  <div class="reader">
  <div class="overline">${stamp(r.time)} · ${new Date(r.time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})}　 / 　${t.rows.length} 轮问答</div>
- <h2>${highlight(r.title,words)}</h2>
+ <h2>${titleHighlights(r.title,words)}</h2>
  ${t.rows.length>1?`<div class="switcher">
  <button class="ib" data-a="prevTurn" ${r.pos?'':'disabled'} title="上一轮">${icon('left',15)}</button>
  <select aria-label="切换问答轮次" id="turn">${options}</select>
  <button class="ib" data-a="nextTurn" ${r.pos===t.rows.length-1?'disabled':''} title="下一轮">${icon('right',15)}</button>
- ${words.length&&item?.hits.length>1?btn('nextHit',item.hits.length+' 处匹配','down','mini'):''}</div>`:''}
- ${r.turn.q?`<div class="ask">${highlight(r.turn.q,words)}</div>`:''}
+ ${matched.size>1?`<button class="btn mini" data-a="outline" aria-expanded="${v.outline}">${icon('list',14)} ${matched.size} 轮命中</button>`:''}</div>
+ ${matched.size>1&&v.outline?roundList(item,r):''}`:''}
+ ${r.turn.q?`<div class="ask">${highlight(r.turn.q,['title','answer'].includes(v.field)?[]:words)}</div>`:''}
  ${linked.length?`<div class="inline-files">${linked.slice(0,8).map(f=>`<button data-a="view" data-id="${f.id}" class="cut">${icon('link',14)} ${esc(f.title)}</button>`).join('')}</div>`:''}
  <div class="answer-line"><b>原回答</b>${btn('copyAnswer','复制回答','copy','ghost',r.id)}</div>
- <div class="prose">${markdown(r.turn.a,words)}</div>
+ <div class="prose">${markdown(r.turn.a,['title','question'].includes(v.field)?[]:words)}</div>
  ${db.assets(t).length?`<h4>工作目录产出 · ${db.assets(t).length}</h4>${db.assets(t).slice(0,6).map(fileLine).join('')}`:''}
  </div>`
 }
@@ -295,22 +368,40 @@ function markdown(raw,words=[]){
  return render(marked.lexer(source,{gfm:true}))
  }catch{return '<p style="white-space:pre-wrap">'+highlight(raw,words)+'</p>'}
 }
+const markSelector='.reader .ask mark,.reader .prose mark'
+function rememberPosition(){
+ return {home:$('.home')?.scrollTop,list:$('#results')?.scrollTop,reader:$('.reader')?.scrollTop,
+   question:$('.ask')?.scrollTop,mark:$$(markSelector).indexOf($('.reader mark.focussed')),limit}
+}
+function restorePosition(p){
+ if(!p)return
+ if(result&&limit<p.limit){limit=p.limit;listResults()}
+ for(const [selector,offset] of [['.home',p.home],['#results',p.list],['.reader',p.reader],['.ask',p.question]]){
+   if(offset!=null&&$(selector))$(selector).scrollTop=offset
+ }
+ const marks=$$(markSelector)
+ if(p.mark>=0&&marks[p.mark]){
+   marks[p.mark].classList.add('focussed')
+   $('.mark-number').textContent=(p.mark+1)+' / '+marks.length
+ }
+}
 function go(scope,query='',id='',push=true){
  if(scope==='pack'){openSheet('relay');return}
- if(push&&v.scope!=='home')stack.push({...v})
+ if(push&&(v.scope!=='home'||scope!=='search'))stack.push({view:{...v},position:rememberPosition()})
  if(scope==='home')stack=[]
  else if(stack.length>40)stack.shift()
- v={...freshView(),scope,query,id}
+ const field=prefs.topics.find(t=>t.id===scope)?.field||''
+ v={...freshView(),scope,query,id,field}
  render()
 }
 function back(){
  if(sheet){closeSheet();return}
  if(v.reading){v.reading=false;detail(false);intoView();return}
- if(stack.length){v=stack.pop();render()}
+ if(stack.length){const entry=stack.pop();v=entry.view;render();restorePosition(entry.position)}
  else go('home')
 }
 function globalSearch(){
- if(v.scope!=='home'&&(v.scope!=='search'||v.tab||v.days||v.reading))go('search')
+ if(v.scope!=='home'&&(v.scope!=='search'||v.tab||v.days||v.field||v.reading))go('search')
  focusSearch()
 }
 function focusSearch(){let q=$('#q');if(q){q.focus();q.select();q.scrollIntoView({block:'nearest'})}}
@@ -321,7 +412,7 @@ function viewRow(id){
 }
 function pickRow(id){
  if(!db.map.has(id))return
- v.id=id
+ v.id=id;v.outline=false
  listResults();detail();intoView()
 }
 function runSearch(term){
@@ -329,7 +420,7 @@ function runSearch(term){
     go('search',term)
     const box=$('#q');box.focus();box.setSelectionRange(term.length,term.length)
  }else if(v.scope!=='home'){
-    v.query=term;v.id='';v.reading=false
+    v.query=term;v.id='';v.reading=false;v.outline=false
     const q=$('#q')
     if(q.value!==term)q.value=term
     const prev=q.nextElementSibling
@@ -339,12 +430,29 @@ function runSearch(term){
     $('#results').scrollTop=0
  }
 }
+function applyPending(){
+ if(!pendingCatalog||composing||sampleSession||sheet==='relay')return
+ const value=pendingCatalog;pendingCatalog=null;window.receive('data',value)
+}
 function closeSheet(){
+ if(!sheet)return
  sheet='';confirmClear=false;$('#overlays').innerHTML=''
+ $('#main').inert=$('#sidebar').inert=false
+ returnFocus?.focus({preventScroll:true});returnFocus=null
+ applyPending()
 }
 function openSheet(name,id=''){
  if(!db&&name!=='settings'){toast('还在整理，稍等一下');return}
+ clearTimeout(toastTimer);$('#toast').classList.remove('show')
+ if(!sheet)returnFocus=document.activeElement
+ if(name==='relay'&&sheet!=='relay'){
+   relayState.protect=true
+   relayState.preview=false
+ }
+ if(name!=='relay')confirmClear=false
  sheet=name
+ applyPending()
+ $('#main').inert=$('#sidebar').inert=true
  let title='',inner='',symbol=''
  if(sheet==='review'){
     let r=db.map.get(reviewId)
@@ -355,20 +463,7 @@ function openSheet(name,id=''){
     <div class="bottom">${star(r)}${add(r,true)}${btn('view','看上下文','out','ghost',r.id)}<div class="spacer"></div>${btn('again','明天再看')}${btn('learned','7 天后再看','check','primary')}</div>`
  }else if(sheet==='relay'){
     title='接力单';symbol='pack'
-    let rows=prefs.bag.map(id=>db.map.get(id)).filter(Boolean)
-    if(!rows.length){
-      inner=`<div class="blank"><div class="illustration">${icon('pack',48)}</div><h3>给下一段对话带上上下文</h3><p>在任意回答或文件旁点「加入接力单」。<br>把不同对话里的结论、来源和文件路径整理到一起，<br>复制给下一个 Agent，或保存成 Markdown。</p>${btn('seeChats','挑选问答','chats','primary')+btn('seeFiles','挑选文件','files')}</div>`
-    }else{
-      const brief=makeBrief(rows,relayGoal)
-      inner=`<div class="panel-body package">
-      <div class="answer-line"><b>已选 ${rows.length} 项</b>${btn('emptyBag',confirmClear?'确认清空':'清空','trash','ghost')}</div>
-      <div class="basket">${rows.map(r=>`<div class="basket-item">${icon(r.type==='t'?'chats':'doc',16)}<span class="cut">${esc(r.title)} ${r.type==='t'?' · 第 '+(r.pos+1)+' 轮':''}</span>${ib('add',r.id,'x','移除')}</div>`).join('')}</div>
-      <label for="goal">下一步想做什么？</label><input id="goal" maxlength="500" placeholder="例如：根据上次的讨论，列出本周还需完成的事项" value="${esc(relayGoal)}">
-      <div class="preview-label"><label for="brief">交接内容 · 可编辑</label><span id="length">${(draft||brief).length} 字</span></div>
-      <textarea id="brief" spellcheck="false">${esc(draft||brief)}</textarea>
-      <small>更改选项或目标会重新生成正文。复制前请检查敏感信息与本机路径。</small>
-      </div><div class="bottom">${btn('dismiss','继续添加','add','ghost')}<div class="spacer"></div>${btn('export','导出 .md','export')}${btn('copyBrief','复制接力单','copy','primary')}</div>`
-    }
+    inner=relayPanel()
  }else if(sheet==='topic'){
     symbol='hash';editTopic=id
     const t=prefs.topics.find(t=>t.id===id)
@@ -382,18 +477,21 @@ function openSheet(name,id=''){
     const note=data?.errors||data?.limited?'部分来源无法读取或超过扫描上限，请检查文件权限。':''
     inner=`<div class="panel-body settings">
     <div class="facts">${[[db?.threads.length,'对话'],[db?.turns.length,'问答'],[db?.files.length,'文件与目录']].map(([n,k])=>`<div><b>${n??'…'}</b>${k}</div>`).join('')}</div>
-    <div class="setting"><div><b>刷新索引</b><p>${loading?'正在整理…':('最近刷新 '+new Date(lastScan||Date.now()).toLocaleTimeString('zh-CN'))} · 窗口显示时每分钟检查一次</p></div>${btn('refresh','刷新','refresh')}</div>
-    <div class="setting"><div><b>全局快速搜索　⌥ ⌘ J</b><p>再次按下可隐藏窗口。关闭窗口后仍可从菜单栏唤起。</p></div>${btn('shortcut',hotkey?'已开启':'开启',hotkey?'check':'',hotkey?'added':'')}</div>
+    <div class="setting"><div><b>示例工作台</b><p>${sampleSession?'示例的调整不会写入本机偏好。':'用虚构的读书会资料体验功能，暂时隐藏本机内容。'}</p></div>${btn('sample',sampleSession?'退出示例':'体验示例',sampleSession?'undo':'spark')}</div>
+    ${sampleSession?'':`<div class="setting"><div><b>刷新索引</b><p>${loading?'正在整理…':('最近刷新 '+new Date(lastScan||Date.now()).toLocaleTimeString('zh-CN'))} · 窗口显示时每分钟检查一次</p></div>${btn('refresh','刷新','refresh')}</div>
+    <div class="setting"><div><b>全局快速搜索　⌥ ⌘ J</b><p>再次按下可隐藏窗口。关闭窗口后仍可从菜单栏唤起。</p></div>${btn('shortcut',hotkey?'已开启':'开启',hotkey?'check':'',hotkey?'added':'')}</div>`}
     <div class="setting"><div><b>包含批量任务</b><p>识别到 ${n} 个自动创建的短任务或分支。</p></div>${btn('batch',prefs.batch?'已显示':'已隐藏',prefs.batch?'check':'',prefs.batch?'added':'')}</div>
+    <div class="setting"><div><b>外观</b><p>可随 macOS 自动切换深浅色。</p></div><div class="segmented" role="group" aria-label="外观">${themes.map(([id,label,glyph])=>`<button data-a="theme" data-id="${id}" aria-pressed="${prefs.theme===id}">${icon(glyph,14)}${label}</button>`).join('')}</div></div>
     <div class="setting"><div><b>阅读字号</b><p>⌘ ＋ ／ ⌘ −　调整原回答的字号</p></div><div class="size">${btn('smaller','−')}${15+prefs.large}${btn('bigger','+')}</div></div>
     <h4>索引范围</h4><p>读取 ~/.codex/sessions 中已完成的本机会话及 session_index.jsonl 中的标题，跳过工具日志和子代理。单条提问与回答最多分别取 20 KB、60 KB。文件架收录 ~/Documents/Codex/日期/任务/outputs 下最多三层的常用文件名和路径，不读取文件正文。</p>
-    <p>索引只在内存中保存。星标、接力条目编号、复习进度、专题和设置保存在本机。应用不会上传内容。部分常见密钥已遮盖，复制或导出前仍请核对。</p>
+    <p>索引只在内存中保存。置顶、星标、接力条目编号、复习进度、专题和设置保存在本机。应用不会上传内容。部分常见密钥已遮盖，复制或导出前仍请核对。</p>
     <p class="warntext">${note}</p>
     <h4>键盘</h4><p>⌘ K　搜索　　⌘ J　接力单　　⌘ R　刷新　　⌘ 1　工作台<br>⌘ G　下一处匹配　　⇧ ⌘ G　上一处匹配<br>↑ ↓　切换结果　　Return　专注阅读　　Esc　返回</p>
-    <div class="signature">${logo}回声 1.0　·　Echo for Mac</div>
+    <div class="signature">${logo}回声 1.1　·　Echo for Mac</div>
     </div>`
  }
  $('#overlays').innerHTML=`<div class="shade"><section class="panel ${sheet}" role="dialog" aria-modal="true" aria-label="${title}"><div class="panel-head">${icon(symbol,20)}<h2>${title}</h2><div class="spacer"></div>${ib('dismiss','','x','关闭')}</div>${inner}</section></div>`
+ if(sheet==='relay')redrawRelay()
  if(sheet==='topic')$('#topic-name').focus()
  else $('.panel-head .ib')?.focus({preventScroll:true})
 }
@@ -401,23 +499,26 @@ function saveTopic(){
  const name=$('#topic-name').value.trim(),query=$('#topic-q').value.trim()
  if(!name||!parts(query).length){toast('请填写专题名称和关键词');return}
  let id=editTopic||'topic'+Date.now()
- let t={id,name,query,color:'#8695aa'}
+ const field=editTopic?prefs.topics.find(t=>t.id===id)?.field||'':v.field
+ let t={id,name,query,field,color:'#8695aa'}
  if(editTopic)prefs.topics=prefs.topics.map(i=>i.id===id?t:i)
  else prefs.topics.push(t)
  persist();closeSheet();go(id)
 }
 function flip(key,id){
- if(!db?.map.has(id))return
+ if(!db?.map.has(id)&&!prefs[key].includes(id))return
  let arr=prefs[key]
  prefs[key]=arr.includes(id)?arr.filter(t=>t!==id):arr.concat(id)
  if(key==='bag'){
-   draft='';confirmClear=false
+   confirmClear=false
    if(sheet!=='relay')toast(prefs[key].includes(id)?'已加入接力单 · ⌘ J 查看':'已从接力单移除')
  }
  persist();side()
  if(sheet==='relay'||sheet==='review'){
-    let scroll=$('.panel-body')?.scrollTop||0;openSheet(sheet)
-    if($('.panel-body'))$('.panel-body').scrollTop=scroll
+    const scroller=sheet==='relay'?'.basket':'.panel-body'
+    const scroll=$(scroller)?.scrollTop||0
+    openSheet(sheet)
+    if($(scroller))$(scroller).scrollTop=scroll
  }
  if(v.scope==='stars'&&key==='stars')found()
  else if(v.scope!=='home'){
@@ -431,6 +532,7 @@ function flip(key,id){
 function action(el){
  const {a,id}=el.dataset,cur=db?.map.get(v.id)
  switch(a){
+  case 'sample':switchSample();break
   case 'nav':closeSheet();go(id);break
   case 'hint':go('search',id);break
   case 'back':back();break
@@ -440,9 +542,9 @@ function action(el){
   case 'clear':runSearch('');focusSearch();break
   case 'seeChats':closeSheet();go('chats');break
   case 'seeFiles':closeSheet();go('files');break
-  case 'resetScope':go('search');break
+  case 'resetScope':go('search',v.query);break
   case 'more':limit+=60;listResults();break
-  case 'tab':v.tab=+id;v.kind='';v.id='';v.reading=false;found();break
+  case 'tab':v.tab=+id;v.kind='';v.id='';v.reading=false;v.outline=false;found();break
   case 'expand':v.reading=!v.reading;detail(false);intoView();break
   case 'beforeMark':case 'afterMark':seekMark(a==='beforeMark'?-1:1);break
   case 'prevTurn':case 'nextTurn':{
@@ -453,28 +555,39 @@ function action(el){
     }
     break
   }
-  case 'nextHit':{
-    const ids=groupFor(v.id)?.hits||[]
-    if(ids.length){v.id=ids[(ids.indexOf(v.id)+1)%ids.length];detail()}
+  case 'outline':{
+    v.outline=!v.outline
+    detail(false)
+    const active=$('.round-list [aria-current=true]')
+    if(active)active.parentElement.scrollTop=active.offsetTop-active.parentElement.offsetTop-20
+    return
+  }
+  case 'jumpRound':v.id=id;v.outline=false;detail();break
+  case 'pin':{
+    if(!db?.byThread.has(id))return
+    const active=prefs.pins.includes(id)
+    prefs.pins=prefs.pins.filter(pid=>pid!==id&&data.threads.some(t=>t.id===pid))
+    if(!active&&prefs.pins.length>=3){toast('工作台最多置顶 3 个对话，请先取消一个');return}
+    if(!active)prefs.pins.unshift(id)
+    persist()
+    if(v.scope==='home'){const pos=rememberPosition();home();restorePosition(pos)}
+    else el.outerHTML=pinButton(db.byThread.get(id))
+    toast(active?'已取消置顶':'已置顶到工作台')
     break
   }
   case 'star':flip('stars',id);break
   case 'add':flip('bag',id);break
-  case 'open':case 'reveal':case 'resume':send(a,id);break
+  case 'open':case 'reveal':case 'resume':
+    if(sampleSession)toast('这是虚构示例，无法打开原始资料')
+    else send(a,id)
+    break
   case 'copyCode':send('copy',el.parentElement.querySelector('code').textContent);break
   case 'copyPath':send('copy',db.map.get(id).file.path);break
   case 'copyLink':send('copy',id);break
   case 'copyAnswer':send('copy',db.map.get(id).turn.a);break
-  case 'copyBrief':case 'export':{
-    const s=$('#brief').value.trim()
-    if(!s)toast('接力单正文为空')
-    else send(a==='export'?'export':'copy',s)
-    break
-  }
-  case 'emptyBag':
-    if(confirmClear){prefs.bag=[];relayGoal='';draft='';persist();render();confirmClear=false}
-    else confirmClear=true
-    openSheet('relay');break
+  case 'previewDraft':case 'editDraft':case 'regenerate':case 'undoDraft':
+  case 'protect':case 'moveSource':case 'keepDraft':case 'copyBrief':case 'export':case 'emptyBag':
+    relayAction(a,id,el);break
   case 'relay':case 'settings':case 'review':openSheet(a);break
   case 'shuffle':{
     const old=reviewId;chooseQuestion(true);$('#daily').innerHTML=recall()
@@ -490,6 +603,17 @@ function action(el){
   case 'deleteTopic':
     prefs.topics=prefs.topics.filter(t=>t.id!==editTopic);persist();closeSheet();if(v.scope===editTopic)go('home');else side();break
   case 'dismiss':closeSheet();break
+  case 'cycleTheme':{
+    const current=document.documentElement.dataset.theme
+    prefs.theme=current==='light'?'dark':'light'
+    theme();persist();side()
+    toast(prefs.theme==='dark'?'已切换为深色外观':'已切换为浅色外观')
+    break
+  }
+  case 'theme':
+    prefs.theme=id;theme();persist();side()
+    $$('[data-a="theme"]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.id===id)))
+    break
   case 'shortcut':send('shortcut',hotkey?'off':'on');break
   case 'refresh':send('refresh');break
   case 'batch':prefs.batch=!prefs.batch;persist();refreshDB();openSheet('settings');break
@@ -498,12 +622,18 @@ function action(el){
 }
 document.addEventListener('click',e=>{
  if(e.target.classList.contains('shade')){closeSheet();return}
+ if(e.target.matches('.search,.search>kbd,.search>svg')||e.target.closest('.search>svg')){$('#q').focus();return}
  let el=e.target.closest('[data-a]')
  if(el&&!el.disabled)action(el)
 })
 document.addEventListener('change',e=>{
  const key=e.target.id,val=e.target.value
- if(['kind','days','sort'].includes(key)){
+ if(key==='field'){
+    v.field=val;v.reading=false;v.id='';v.outline=false
+    if(val==='question'||val==='answer'){v.tab=0;v.kind=''}
+    e.target.classList.toggle('limited',!!val)
+    found();$('#results').scrollTop=0;$('#q').focus()
+ }else if(['kind','days','sort'].includes(key)){
     if(key==='sort')v.fresh=!!Number(val);else v[key]=key==='days'?+val:val
     v.reading=false;v.id='';found()
  }else if(key==='turn'){if(v.scope==='stars')viewRow(val);else {v.id=val;detail()}}
@@ -512,15 +642,18 @@ document.addEventListener('input',e=>{
  const key=e.target.id,value=e.target.value
  if(key==='q'&&!e.isComposing){
     clearTimeout(typing)
-    typing=setTimeout(()=>runSearch(value),75)
+    typing=setTimeout(()=>{if(e.target.isConnected)runSearch(value);applyPending()},75)
  }
- if(key==='goal'||key==='brief'){
-    if(key==='goal'){relayGoal=value;draft='';$('#brief').value=makeBrief(prefs.bag.map(id=>db.map.get(id)).filter(Boolean),relayGoal)}
-    else draft=value
-    $('#length').textContent=$('#brief').value.length+' 字'
- }
+ if(['goal','brief','private-words'].includes(key))relayInput(key,value)
 })
-document.addEventListener('compositionend',e=>{if(e.target.id==='q'){clearTimeout(typing);typing=setTimeout(()=>runSearch(e.target.value),85)}})
+document.addEventListener('compositionstart',e=>{
+ if(e.target.id==='q'){composing=true;clearTimeout(typing)}
+})
+document.addEventListener('compositionend',e=>{
+ if(e.target.id!=='q')return
+ composing=false;clearTimeout(typing)
+ typing=setTimeout(()=>{if(e.target.isConnected)runSearch(e.target.value);applyPending()},85)
+})
 document.addEventListener('submit',e=>{e.preventDefault();if(e.target.id==='topic-form')saveTopic()})
 document.addEventListener('keydown',e=>{
  if(e.isComposing||e.keyCode===229)return
@@ -534,7 +667,7 @@ document.addEventListener('keydown',e=>{
  }
  if(sheet){
    if(key==='Tab'){
-     const list=$$('.panel button:not([disabled]),.panel input,.panel textarea')
+     const list=$$('.panel button,.panel input,.panel textarea,.panel select,.panel [tabindex="0"]').filter(b=>!b.disabled&&b.getClientRects().length)
      if((el===list.at(-1)&&!e.shiftKey)||(el===list[0]&&e.shiftKey)){e.preventDefault();list[e.shiftKey?list.length-1:0].focus()}
    }
    if(sheet==='topic'&&key==='Enter'&&el.tagName==='INPUT'){e.preventDefault();saveTopic()}
